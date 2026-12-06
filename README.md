@@ -1,10 +1,10 @@
 # Beryl OS
 
-Turn a Raspberry Pi Zero 2 W into a pocket travel router. It joins a hotel or public Wi-Fi network and shares it over
+Turn a Raspberry Pi Zero 2 W into a pocket travel router. It joins a private or public Wi-Fi network and shares it over
 Ethernet, through a VPN. It runs OpenWrt 24.10 with GL.iNet's 4.x admin interface, adapted to the Pi.
 
-It was built and tested with a Waveshare ETH/USB HUB HAT (B) for the Ethernet port. The HAT is optional: a USB-Ethernet
-adapter on the Pi's USB port works too.
+It was built and tested with a Waveshare ETH/USB HUB HAT (B) for the Ethernet port. 
+The HAT is optional: a USB-Ethernet adapter on the Pi's USB port works too.
 
 ## Features
 
