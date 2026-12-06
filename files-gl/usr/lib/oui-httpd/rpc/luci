@@ -1,0 +1,15 @@
+-- Raspberry Pi stand-in for GL's luci backend, used by the Advanced Settings page. GL's package (gl-sdk4-luci) isn't
+-- shipped: its "install" fetches packages from GL's feed and its "uninstall" removes LuCI, the Pi's fallback admin
+-- page. Only the status is answered, so there is nothing to install or remove from the GL UI.
+local NOT_INSTALLED, INSTALLED = 0, 2
+
+local M = {}
+
+function M.get_status()
+    local f = io.open("/www/cgi-bin/luci", "r")
+    if not f then return { status = NOT_INSTALLED } end
+    f:close()
+    return { status = INSTALLED }
+end
+
+return M

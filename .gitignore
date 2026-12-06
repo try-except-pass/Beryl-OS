@@ -1,0 +1,6 @@
+# Downloaded and built files: never part of the repository (GL.iNet's firmware isn't ours to share)
+gl-rom/
+out/
+notes/
+beryl_OS.img.gz
+__pycache__/

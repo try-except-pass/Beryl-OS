@@ -1,0 +1,45 @@
+#!/bin/sh
+# GL's WireGuard client learns about handshakes from "wireguard" hotplug events that only GL's kernel sends. Without
+# them a tunnel stays "connecting" for ever. This watches `wg` and sends the same events to GL's own hooks:
+#   KEYPAIR-CREATED  first handshake of a tunnel that is connecting (GL then adds the address and routes)
+#   REKEY-TIMEOUT    a connected tunnel that sends but gets nothing back for STALE seconds (GL takes it down and up again)
+# A tunnel with no traffic at all (no data, no keepalive) makes no handshakes and is not stale. Time is measured on uptime:
+# the Pi has no clock until NTP answers.
+STALE=${STALE:-180}
+DIR=/tmp/wireguard
+
+event() { # action interface
+	logger -t beryl-wgwatch "$1 $2"
+	ACTION=$1 ifname=$2 /sbin/hotplug-call wireguard </dev/null >/dev/null 2>&1
+}
+
+while :; do
+	for file in "$DIR"/wgclient*_state; do
+		[ -f "$file" ] || continue
+		dev=${file##*/}
+		dev=${dev%_state}
+		hs=$(wg show "$dev" latest-handshakes 2>/dev/null | awk '{ if ($2 > m) m = $2 } END { print m + 0 }')
+		set -- $(wg show "$dev" transfer 2>/dev/null | awk '{ r += $2; t += $3 } END { print r + 0, t + 0 }')
+		rx=$1 tx=$2
+		now=$(cut -d. -f1 /proc/uptime)
+		eval "last=\${last_$dev:-} lastrx=\${lastrx_$dev:-} lasttx=\${lasttx_$dev:-} seen=\${seen_$dev:-$now}"
+		# progress: a new handshake or anything received; nothing sent either means idle, not dead
+		[ "$hs" != "$last" ] || [ "$rx" != "$lastrx" ] || [ "$tx" = "$lasttx" ] && seen=$now
+		state=
+		read -r state <"$file"
+		case $state in
+		connecting)
+			seen=$now
+			[ -f "$DIR/${dev}_boot" ] && [ "$hs" -gt 0 ] && event KEYPAIR-CREATED "$dev"
+			;;
+		connected)
+			if [ $((now - seen)) -gt "$STALE" ]; then
+				event REKEY-TIMEOUT "$dev"
+				seen=$now
+			fi
+			;;
+		esac
+		eval "last_$dev=\$hs lastrx_$dev=\$rx lasttx_$dev=\$tx seen_$dev=\$seen"
+	done
+	sleep 2
+done

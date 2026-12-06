@@ -1,0 +1,9 @@
+#!/bin/sh
+# Never bring the Wi-Fi uplink up without the firewall: if fw4's table failed to load (a broken include, say), the
+# Pi's own services would be open to the hotel network.
+[ "$ACTION" = ifup ] && [ "$INTERFACE" = wwan ] || exit 0
+nft list chain inet fw4 input >/dev/null 2>&1 && exit 0
+fw4 -q start
+nft list chain inet fw4 input >/dev/null 2>&1 && exit 0
+logger -t beryl-fwguard -p daemon.err "firewall not loaded: taking wwan down"
+ifdown wwan

@@ -1,0 +1,65 @@
+#!/bin/sh
+# Userspace stand-in for GL's kmwan kernel module, which can't load on the Pi kernel. GL's Wi-Fi join and status pages
+# read "<interface>:online|offline" lines from GL's kernel-module file under /proc (gl_repack.py rewrites that to /tmp//gl-kmwan/).
+# For every enabled member in /etc/config/kmwan: online if the interface is up and one of its track IPs answers a
+# ping sent out of its device. Changes are announced like GL's hotplug script does (ubus event kmwan.status).
+. /lib/functions.sh
+. /usr/share/libubox/jshn.sh
+
+DIR=/tmp/gl-kmwan
+INTERVAL=${INTERVAL:-5}
+mkdir -p "$DIR"
+
+device_of() {
+	local up="" dev=""
+	json_load "$(ubus call "network.interface.$1" status 2>/dev/null)" 2>/dev/null || return 1
+	json_get_var up up
+	json_get_var dev l3_device
+	[ "$up" = "1" ] && [ -n "$dev" ] && echo "$dev"
+}
+
+try_track() {
+	# $1 = "ping,<ip>"
+	[ "$result" = "online" ] && return
+	case "$1" in
+	ping,*:*) ping -6 -c 1 -W 2 -I "$dev" "${1#ping,}" >/dev/null 2>&1 && result=online ;;
+	ping,*) ping -4 -c 1 -W 2 -I "$dev" "${1#ping,}" >/dev/null 2>&1 && result=online ;;
+	esac
+}
+
+check_member() {
+	local iface disabled dev result=offline old
+	config_get iface "$1" interface
+	config_get_bool disabled "$1" disabled 0
+	[ -n "$iface" ] && [ "$disabled" = "0" ] || return
+	dev=$(device_of "$iface") && config_list_foreach "$1" tracks try_track
+	echo "$iface:$result" >>"$DIR/config.new"
+	old=$(sed -n "s/^$iface://p" "$DIR/config" 2>/dev/null)
+	[ "$old" = "$result" ] && return
+	# the first pass has nothing to compare with: only announce an interface that is already online
+	[ -z "$old" ] && [ "$result" = "offline" ] && return
+	json_init
+	json_add_string interface "$iface"
+	json_add_string status "$result"
+	ubus send kmwan.status "$(json_dump)"
+}
+
+keep_sta_up() {
+	# GL's repeater is left with its client interface down after a restart, and the Pi's Wi-Fi (brcmfmac) can't scan
+	# on a down interface ("trigger scan fail: Network is down" forever). An idle client interface that is up is
+	# harmless, so bring it up whenever the repeater runs.
+	local flags
+	flags=$(cat /sys/class/net/sta0/flags 2>/dev/null) || return
+	[ $((flags & 1)) -eq 1 ] && return
+	pgrep -f /usr/sbin/gl-repeater >/dev/null && ip link set sta0 up && logger -t kmwan-lite "brought sta0 up for gl-repeater"
+}
+
+while :; do
+	keep_sta_up
+	: >"$DIR/config.new"
+	config_load kmwan
+	config_foreach check_member member
+	# GL scripts may write commands into this file; they are overwritten here on every pass
+	mv "$DIR/config.new" "$DIR/config"
+	sleep "$INTERVAL"
+done

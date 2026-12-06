@@ -1,0 +1,51 @@
+#!/bin/sh
+# Dead-man switch for risky changes on a live Pi: if nobody confirms in time, the settings backup is restored and the
+# Pi reboots.
+#   beryl-rollback arm <seconds> [backup.tgz]     default backup: /root/backup/last-good.tgz (made by sysupgrade -b)
+#   beryl-rollback confirm                        the change worked: cancel
+#   beryl-rollback status
+# Restores settings only (the files sysupgrade -b saves). Packages installed in between stay installed.
+PIDFILE=/tmp/beryl-rollback.pid
+SELF=/usr/sbin/beryl-rollback
+
+cancel() {
+	[ -f "$PIDFILE" ] || return 1
+	pid=$(cat "$PIDFILE")
+	rm -f "$PIDFILE"
+	kill "$pid" 2>/dev/null
+}
+
+case "$1" in
+arm)
+	sec=$2
+	tgz=${3:-/root/backup/last-good.tgz}
+	case "$sec" in '' | *[!0-9]*) echo "usage: $0 arm <seconds> [backup.tgz]"; exit 1 ;; esac
+	[ -s "$tgz" ] || { echo "no backup at $tgz: not armed"; exit 1; }
+	cancel
+	# setsid: the timer must survive the SSH session that armed it
+	setsid sh "$SELF" run "$sec" "$tgz" </dev/null >/dev/null 2>&1 &
+	sleep 1
+	[ -f "$PIDFILE" ] || { echo "timer did not start"; exit 1; }
+	echo "armed: restore of $tgz in ${sec}s unless confirmed"
+	;;
+run)
+	echo $$ >"$PIDFILE"
+	sleep "$2"
+	[ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] || exit 0
+	rm -f "$PIDFILE"
+	logger -t beryl-rollback "not confirmed: restoring $3 and rebooting"
+	sysupgrade -r "$3"
+	sync
+	reboot
+	;;
+confirm)
+	cancel && echo "confirmed" || echo "nothing armed"
+	;;
+status)
+	[ -f "$PIDFILE" ] && echo "armed (pid $(cat "$PIDFILE"))" || echo "not armed"
+	;;
+*)
+	echo "usage: $0 arm <seconds> [backup.tgz] | confirm | status"
+	exit 1
+	;;
+esac

@@ -1,0 +1,13 @@
+{
+    "band": "2g",
+    "phy": "phy0",
+    "hwmodes": {
+        "n": true,
+        "b": true,
+        "g": true
+    },
+    "htmodes": [
+        "HT20"
+    ],
+    "max_txpwr": 20
+}

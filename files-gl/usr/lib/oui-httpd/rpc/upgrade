@@ -1,0 +1,14 @@
+-- Raspberry Pi stand-in for GL's upgrade backend, which is never shipped (it would flash MT3000 firmware).
+-- Only the two read-only calls the UI makes on every page: "online upgrade is off, nothing in progress".
+-- Without them GL's UI shows "Unknown error occurred" after login. Nothing here downloads or writes.
+local M = {}
+
+function M.get_config()
+    return { upgrade_enable = false }
+end
+
+function M.get_online_upgrade_status()
+    return {}
+end
+
+return M

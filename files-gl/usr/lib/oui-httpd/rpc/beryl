@@ -1,0 +1,45 @@
+-- Beryl: the "I'm using the Waveshare ETH/USB HUB HAT (B)" option on the Internet page (files-gl/www/beryl/beryl.js).
+-- Stored in uci beryl.hat.enabled; /usr/sbin/hat-usb-watch acts on it at boot. /tmp/beryl-state.json (served as
+-- /beryl-state.json) tells the login page which picture to show.
+local uci = require "uci"
+local M = {}
+
+local CONF = "/etc/config/beryl"
+local STATE = "/tmp/beryl-state.json"
+
+local function exists(path)
+    local f = io.open(path, "r")
+    if f then f:close() return true end
+    return false
+end
+
+local function write(path, text)
+    local f = io.open(path, "w")
+    if not f then return false end
+    f:write(text)
+    f:close()
+    return true
+end
+
+function M.get_hat()
+    local c = uci.cursor()
+    return {
+        enabled = c:get("beryl", "hat", "enabled") == "1",
+        present = exists("/sys/class/net/eth0/address")
+    }
+end
+
+function M.set_hat(params)
+    if type(params) ~= "table" or type(params.enabled) ~= "boolean" then
+        return { err_code = -1, err_msg = "enabled must be true or false" }
+    end
+    if not exists(CONF) then write(CONF, "\nconfig hat 'hat'\n") end
+    local c = uci.cursor()
+    c:set("beryl", "hat", "hat")
+    c:set("beryl", "hat", "enabled", params.enabled and "1" or "0")
+    c:commit("beryl")
+    write(STATE, params.enabled and '{"hat":true}' or '{"hat":false}')
+    return {}
+end
+
+return M

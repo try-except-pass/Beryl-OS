@@ -1,0 +1,13 @@
+#!/usr/bin/lua
+-- rpcd plugin: the ubus object "gl-clients". GL's system status asks its "status" method for the "LAN Clients" count
+-- on the Internet page. GL's own provider is a daemon fed by a kernel module; this one answers from the Clients page's
+-- backend, so both show the same number. Only "status" is offered.
+if arg[1] == "list" then
+    print('{ "status": {} }')
+elseif arg[1] == "call" and arg[2] == "status" then
+    io.read("*a")
+    local ok, status = pcall(function()
+        return dofile("/usr/lib/oui-httpd/rpc/clients").get_status()
+    end)
+    print(string.format('{ "cable_total": %d, "wireless_total": 0 }', ok and status.cable_total or 0))
+end

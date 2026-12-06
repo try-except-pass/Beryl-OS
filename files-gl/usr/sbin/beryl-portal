@@ -1,0 +1,145 @@
+#!/bin/sh
+# The hotel-login window. While GL's repeater is in "Login Mode for Public Hotspots" (bare_mode), the devices on the
+# LAN may talk to the hotel directly, so its login page works in their normal browser. GL's own way of doing that needs
+# iptables rules and kernel pieces the Pi doesn't have.
+#
+# While the window is open:
+#   - their addresses are in the kill switch's "portal" set (table beryl_guard), with a short expiry that is renewed
+#     here: if this process dies, the kill switch closes by itself;
+#   - fw4 gets a rule that lets those addresses out of the Wi-Fi (a firewall reload drops it; it is put back);
+#   - their traffic is routed by the main table, past any VPN or exit node;
+#   - their DNS lookups go to the hotel's resolver (portals often depend on it).
+# It closes when GL leaves login mode, or after LIMIT seconds (then GL is told to leave it).
+
+LIMIT=${LIMIT:-600}
+RENEW=20          # seconds a kill-switch entry lives without renewal
+PRIO=10           # ip rule priority, ahead of Tailscale's and the VPN client's rules
+STATE=/tmp/beryl-portal.open
+TABLE=beryl_portal
+
+log() { logger -t beryl-portal "$*"; }
+lan_dev() { local d; d=$(uci -q get network.lan.device); echo "${d:-eth0}"; }
+wwan() { ubus -t 3 call network.interface.wwan status 2>/dev/null | jsonfilter -e "$1" 2>/dev/null | head -n 1; }
+uplink() { wwan '@.l3_device'; }
+resolver() {
+	local r
+	r=$(wwan '@["dns-server"][0]')
+	[ -n "$r" ] || r=$(wwan '@.inactive["dns-server"][0]')
+	case $r in *.*.*.*) echo "$r" ;; esac
+}
+# 0 = in login mode, 1 = not, 2 = the repeater didn't answer (a busy repeater must not close the window and start
+# a fresh time limit: the window stays as it is, and it isn't renewed, so the kill switch closes it within RENEW)
+login_mode() {
+	local status
+	status=$(ubus -t 3 call repeater status 2>/dev/null) || return 2
+	[ "$(echo "$status" | jsonfilter -e '@.bare_mode' 2>/dev/null)" = true ]
+}
+clients() {
+	ip -4 neigh show dev "$1" 2>/dev/null | awk '!/FAILED|INCOMPLETE/ && $1 ~ /^[0-9.]+$/ { print $1 }' | sort -u
+}
+fw_handles() { nft -a list chain inet fw4 forward_lan 2>/dev/null | sed -n 's/.*comment "beryl-portal" # handle \([0-9]*\)$/\1/p'; }
+drop_fw_rules() { local h; for h in $(fw_handles); do nft delete rule inet fw4 forward_lan handle "$h"; done; }
+drop_ip_rules() { while ip rule del priority $PRIO 2>/dev/null; do :; done; }
+
+# renew <lan> <uplink> <resolver> <addresses, space separated>
+renew() {
+	local lan=$1 up=$2 dns=$3 ip list="" want
+	for ip in $4; do list="${list:+$list, }$ip"; done
+	# the kill switch: add, delete and add again, so the expiry starts over (one transaction)
+	for ip in $4; do
+		echo "add element inet beryl_guard portal { $ip }"
+		echo "delete element inet beryl_guard portal { $ip }"
+		echo "add element inet beryl_guard portal { $ip timeout ${RENEW}s }"
+	done | nft -f - || return 1
+
+	nft -f - <<EOF || return 1
+table inet $TABLE
+delete table inet $TABLE
+table inet $TABLE {
+	chain lookups {
+		type nat hook prerouting priority -110; policy accept;
+		iifname "$lan" ip saddr { $list } meta l4proto { tcp, udp } th dport 53 counter dnat ip to $dns
+	}
+	chain outside_vpn {
+		# GL's "outside the VPN" mark, for its VPN client's own firewall rules
+		type filter hook prerouting priority -140; policy accept;
+		iifname "$lan" ip saddr { $list } meta mark set meta mark & 0xffff0fff | 0x8000
+	}
+}
+EOF
+
+	want="$up $list"
+	if [ -z "$(fw_handles)" ] || [ "$want" != "$FW_RULE" ]; then
+		drop_fw_rules
+		nft insert rule inet fw4 forward_lan oifname "$up" ip saddr "{ $list }" counter accept comment '"beryl-portal"' &&
+			FW_RULE=$want
+	fi
+
+	for ip in $4; do
+		ip rule show priority $PRIO | grep -q "from $ip " || ip rule add from "$ip" lookup main priority $PRIO
+	done
+}
+
+# GL's login mode edits the DNS settings and puts back only part of them
+restore_dns() {
+	local changed=0 pair
+	for pair in noresolv=1 localuse=0 boguspriv=1; do
+		[ "$(uci -q get "dhcp.@dnsmasq[0].${pair%=*}")" = "${pair#*=}" ] && continue
+		uci set "dhcp.@dnsmasq[0].$pair"
+		changed=1
+	done
+	[ $changed -eq 0 ] && return
+	uci commit dhcp
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	ln -sf /tmp/resolv.conf.d/resolv.conf.auto /tmp/resolv.conf
+}
+
+# everything the window opened, except the state file
+drop_window() {
+	nft flush set inet beryl_guard portal 2>/dev/null
+	drop_fw_rules
+	drop_ip_rules
+	nft delete table inet $TABLE 2>/dev/null
+	FW_RULE=
+}
+
+close_window() {
+	drop_window
+	# connections opened during the window are cut by the kill switch from here on
+	[ -e "$STATE" ] && log "window closed"
+	rm -f "$STATE"
+}
+
+FW_RULE=
+close_window
+trap 'close_window; exit 0' INT TERM
+login_mode
+[ $? -eq 1 ] && restore_dns
+
+while :; do
+	login_mode
+	mode=$?
+	if [ $mode -eq 0 ]; then
+		lan=$(lan_dev)
+		up=$(uplink)
+		dns=$(resolver)
+		addresses=$(clients "$lan" | tr '\n' ' ')
+		now=$(cut -d. -f1 /proc/uptime)
+		if [ ! -e "$STATE" ]; then
+			echo "$now" >"$STATE"
+			log "login mode: window open for at most ${LIMIT}s ($addresses-> $up, resolver $dns)"
+		fi
+		if [ $((now - $(cat "$STATE"))) -ge "$LIMIT" ]; then
+			log "time limit of ${LIMIT}s reached: leaving login mode"
+			ubus -t 10 call repeater exit_bare_mode >/dev/null 2>&1
+			# keep the state file until GL has really left, so the limit can't restart
+			drop_window
+		elif [ -n "$up" ] && [ -n "$dns" ] && [ -n "$addresses" ]; then
+			renew "$lan" "$up" "$dns" "$addresses" || log "could not renew the window"
+		fi
+	elif [ $mode -eq 1 ] && [ -e "$STATE" ]; then
+		close_window
+		restore_dns
+	fi
+	sleep 2
+done

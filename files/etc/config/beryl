@@ -1,0 +1,4 @@
+
+config hat 'hat'
+	# 1 = the Waveshare ETH/USB HUB HAT (B) is used: /usr/sbin/hat-usb-watch checks it at boot (Internet page option)
+	option enabled '0'

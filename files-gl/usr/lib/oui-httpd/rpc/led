@@ -1,0 +1,9 @@
+-- Raspberry Pi stand-in for GL's LED backend: GL's LEDs don't exist on the Pi. Read call only, so the LED card on
+-- Overview (greyed out) loads without an error popup.
+local M = {}
+
+function M.get_config()
+    return { led_enable = false }
+end
+
+return M

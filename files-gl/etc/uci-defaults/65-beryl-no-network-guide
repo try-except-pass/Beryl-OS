@@ -1,0 +1,6 @@
+#!/bin/sh
+# The Network Guide is removed from the Pi's UI (its book icon is hidden by www/beryl/beryl.css). GL's page opens the
+# guide by itself until this flag says it has been seen.
+uci set glconfig.general.inited_internet='1'
+uci commit glconfig
+exit 0

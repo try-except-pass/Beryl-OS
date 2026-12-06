@@ -1,0 +1,353 @@
+-- Raspberry Pi replacement for GL's clients backend. GL's own needs kmod-gl-sdk4-tertf (its /proc file) and a
+-- daemon fed by it. This one builds the list when asked, from the LAN's neighbour table and dnsmasq's leases.
+-- Lua 5.1 (oui-httpd runs inside nginx, which links liblua5.1). Also loaded outside nginx, without "ngx", by
+-- /usr/libexec/rpcd/gl-clients, which gives GL's system status the "LAN Clients" count.
+--
+-- Not available without the kernel module: traffic counters and speeds (always 0), speed limits, blocking.
+-- Every client is "cable": the Pi has no access point, its only LAN port is Ethernet.
+
+local uci = require "uci"
+
+local M = {}
+
+local STATE = "/tmp/beryl-clients.state" -- "<MAC> <online since> <last seen> <hidden 0|1> <online 0|1>"
+local PROBE_STAMP = "/tmp/beryl-clients.probe" -- time of the last probe, shared by all processes
+local PROBE_EVERY = 20                   -- seconds between probes of STALE neighbours
+local CABLE = 2                          -- GL's link type number for wired clients
+local ALL = "FF:FF:FF:FF:FF:FF"
+local ERR_PARAMS = -32602
+
+-- States that mean "the kernel still believes it's there". A device that left stays STALE for a long time on a quiet
+-- network, so STALE entries are pinged in the background: the next poll then sees REACHABLE or FAILED.
+local PRESENT = { REACHABLE = true, STALE = true, DELAY = true, PROBE = true }
+
+local function norm_mac(s)
+    if type(s) ~= "string" then return nil end
+    s = s:upper()
+    if not s:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") or s == "00:00:00:00:00:00" then return nil end
+    -- group (multicast, broadcast) addresses are not clients
+    if tonumber(s:sub(2, 2), 16) % 2 == 1 then return nil end
+    return s
+end
+
+local function lines_of(path)
+    local out = {}
+    local f = io.open(path, "r")
+    if not f then return out end
+    for l in f:lines() do out[#out + 1] = l end
+    f:close()
+    return out
+end
+
+local function lan_device(c)
+    local dev = c:get("network", "lan", "device") or "eth0"
+    -- the name goes into a shell command
+    if not dev:match("^[%w%.%-_]+$") then dev = "eth0" end
+    return dev
+end
+
+-- list of { ip, mac, state } on the LAN device only: the hotel's gateway on sta0 is not a client
+local function neighbours(dev)
+    local out = {}
+    local p = io.popen("ip neigh show dev " .. dev .. " 2>/dev/null")
+    if not p then return out end
+    local text = p:read("*a") or ""
+    p:close()
+    for line in text:gmatch("[^\n]+") do
+        local ip = line:match("^([%x%.:]+)%s")
+        local mac = norm_mac(line:match("lladdr%s+(%S+)"))
+        local state = line:match("(%u+)%s*$")
+        if ip and mac and state then out[#out + 1] = { ip = ip:lower(), mac = mac, state = state } end
+    end
+    return out
+end
+
+local function leases(c)
+    local path = c:get("dhcp", "@dnsmasq[0]", "leasefile") or "/tmp/dhcp.leases"
+    local out, now = {}, os.time()
+    for _, line in ipairs(lines_of(path)) do
+        local expiry, mac, ip, name = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
+        mac = norm_mac(mac)
+        expiry = tonumber(expiry)
+        if mac and (expiry == 0 or expiry > now) then
+            out[mac] = { ip = ip, name = name ~= "*" and name or nil }
+        end
+    end
+    return out
+end
+
+local function static_names(c)
+    local out = {}
+    c:foreach("dhcp", "host", function(s)
+        local macs = s.mac
+        if type(macs) == "string" then
+            local t = {}
+            for m in macs:gmatch("%S+") do t[#t + 1] = m end
+            macs = t
+        end
+        for _, m in ipairs(macs or {}) do
+            local mac = norm_mac(m)
+            if mac then out[mac] = { ip = s.ip, name = s.name } end
+        end
+    end)
+    return out
+end
+
+local function user_info(c)
+    local out = {}
+    c:foreach("gl-client", "client", function(s)
+        local mac = norm_mac(s.mac)
+        if mac then out[mac] = { alias = s.alias, class = s.class } end
+    end)
+    return out
+end
+
+local function cache_offline(c)
+    return c:get("gl-client", "global", "cache_offline") ~= "0"
+end
+
+local function load_state()
+    local out = {}
+    for _, line in ipairs(lines_of(STATE)) do
+        local mac, since, seen, hidden, online = line:match("^(%S+) (%d+) (%d+) ([01]) ([01])$")
+        if norm_mac(mac) then
+            out[mac] = { since = tonumber(since), seen = tonumber(seen), hidden = hidden == "1", online = online == "1" }
+        end
+    end
+    return out
+end
+
+local function save_state(state)
+    -- one temporary file per process, then an atomic rename: several nginx workers and rpcd may answer at once
+    local stat = lines_of("/proc/self/stat")[1] or ""
+    local tmp = STATE .. "." .. (stat:match("^%d+") or "0")
+    local f = io.open(tmp, "w")
+    if not f then return end
+    for mac, s in pairs(state) do
+        f:write(string.format("%s %d %d %d %d\n", mac, s.since, s.seen, s.hidden and 1 or 0, s.online and 1 or 0))
+    end
+    f:close()
+    os.rename(tmp, STATE)
+end
+
+local function probe(dev, stale)
+    local now = os.time()
+    local last = tonumber(lines_of(PROBE_STAMP)[1]) or 0
+    if #stale == 0 or math.abs(now - last) < PROBE_EVERY then return end
+    local f = io.open(PROBE_STAMP, "w")
+    if f then
+        f:write(now)
+        f:close()
+    end
+    local cmds = {}
+    for i, ip in ipairs(stale) do
+        if i > 32 then break end
+        -- ip matched ^[%x%.:]+ in neighbours(), so it is safe in a command line
+        cmds[#cmds + 1] = "ping -c1 -W1 -I " .. dev .. " " .. ip .. " >/dev/null 2>&1 &"
+    end
+    os.execute("(" .. table.concat(cmds, " ") .. ") </dev/null >/dev/null 2>&1 &")
+end
+
+-- Returns a map MAC -> client, online and offline ones, and updates the state file.
+local function collect(c)
+    local dev = lan_device(c)
+    local lease, static, state = leases(c), static_names(c), load_state()
+    local now, live, stale = os.time(), {}, {}
+
+    for _, n in ipairs(neighbours(dev)) do
+        if PRESENT[n.state] then
+            local e = live[n.mac] or { v4 = {}, v6 = {} }
+            live[n.mac] = e
+            if n.ip:find(":", 1, true) then
+                e.v6[#e.v6 + 1] = n.ip
+            else
+                e.v4[#e.v4 + 1] = n.ip
+            end
+            if n.state == "STALE" then stale[#stale + 1] = n.ip end
+        end
+    end
+    probe(dev, stale)
+
+    for mac, s in pairs(state) do
+        if not live[mac] then s.online = false end
+    end
+    for mac in pairs(live) do
+        local s = state[mac]
+        if not s or not s.online then
+            state[mac] = { since = now, seen = now, hidden = false, online = true }
+        else
+            s.seen, s.hidden = now, false
+        end
+    end
+    -- leases of devices not seen since the last reboot show up as offline
+    for mac in pairs(lease) do
+        if not state[mac] then state[mac] = { since = 0, seen = 0, hidden = false, online = false } end
+    end
+    save_state(state)
+
+    local all = {}
+    for mac, s in pairs(state) do
+        local e, l, st = live[mac], lease[mac], static[mac]
+        local ip = l and l.ip
+        if e then
+            local has_lease_ip = false
+            for _, a in ipairs(e.v4) do
+                if a == ip then has_lease_ip = true end
+            end
+            if not has_lease_ip then ip = e.v4[1] end
+        end
+        all[mac] = {
+            mac = mac,
+            ip = ip or (st and st.ip) or "",
+            ipv6 = e and e.v6 or {},
+            name = (l and l.name) or (st and st.name),
+            online = e ~= nil,
+            online_time = e and s.since or s.seen,
+            hidden = s.hidden,
+        }
+    end
+    return all, state
+end
+
+function M.get_list()
+    local c = uci.cursor()
+    local all = collect(c)
+    local info, keep_offline = user_info(c), cache_offline(c)
+    local me = (ngx.var.remote_addr or ""):lower()
+    local list = {}
+
+    for mac, e in pairs(all) do
+        if e.online or (keep_offline and not e.hidden) then
+            local remote = e.ip == me
+            for _, a in ipairs(e.ipv6) do
+                if a == me then remote = true end
+            end
+            list[#list + 1] = {
+                mac = mac,
+                ip = e.ip,
+                ipv6 = e.ipv6,
+                name = e.name,
+                alias = info[mac] and info[mac].alias,
+                class = info[mac] and info[mac].class,
+                type = CABLE,
+                iface = "cable",
+                online = e.online,
+                online_time = e.online_time,
+                remote = remote,
+                blocked = false,
+                tx = 0, rx = 0, total_tx = 0, total_rx = 0,
+                upload = 0, download = 0, limit_tx = 0, limit_rx = 0,
+            }
+        end
+    end
+    table.sort(list, function(a, b) return a.mac < b.mac end)
+    return { clients = list }
+end
+
+-- GL's system and speed widgets
+function M.get_speed()
+    return { speed_tx = 0, speed_rx = 0 }
+end
+
+function M.get_wan_speed()
+    return { speed_tx = 0, speed_rx = 0 }
+end
+
+function M.get_status()
+    local c = uci.cursor()
+    local cable = 0
+    for _, e in pairs((collect(c))) do
+        if e.online then cable = cable + 1 end
+    end
+    return { auto_remove_offline = not cache_offline(c), cable_total = cable, wireless_total = 0 }
+end
+
+local function ensure_config()
+    -- "a" creates the file if it's missing and changes nothing if it exists
+    local f = io.open("/etc/config/gl-client", "a")
+    if f then f:close() end
+end
+
+-- name and icon chosen by the user
+function M.set_info(params)
+    params = params or {}
+    local mac = norm_mac(params.mac)
+    local alias, class = params.alias, params.class
+    if not mac then return ERR_PARAMS, "mac required" end
+    -- the LAN IP page's address reservation calls this too (through gl-session), with the reservation's name
+    if alias ~= nil and (type(alias) ~= "string" or #alias > 256 or alias:find('[%c",]')) then
+        return ERR_PARAMS, "invalid alias"
+    end
+    if class ~= nil and (type(class) ~= "string" or not class:match("^[%w_%-]*$")) then
+        return ERR_PARAMS, "invalid class"
+    end
+
+    ensure_config()
+    local c = uci.cursor()
+    local sid
+    c:foreach("gl-client", "client", function(s)
+        if norm_mac(s.mac) == mac then sid = s[".name"] end
+    end)
+    if not sid then
+        sid = c:add("gl-client", "client")
+        c:set("gl-client", sid, "mac", mac)
+    end
+    local function put(option, value)
+        if value == nil then return end
+        if value == "" then
+            c:delete("gl-client", sid, option)
+        else
+            c:set("gl-client", sid, option, value)
+        end
+    end
+    put("alias", alias)
+    put("class", class)
+    c:commit("gl-client")
+    return {}
+end
+
+function M.set_cache_offline(params)
+    params = params or {}
+    if type(params.auto_remove_offline) ~= "boolean" then return ERR_PARAMS, "invalid parameter" end
+    ensure_config()
+    local c = uci.cursor()
+    c:set("gl-client", "global", "global")
+    c:set("gl-client", "global", "cache_offline", params.auto_remove_offline and "0" or "1")
+    c:commit("gl-client")
+    return {}
+end
+
+-- Forget one offline client, or all of them (FF:FF:FF:FF:FF:FF), until it shows up again. As GL's confirmation
+-- says, the name and icon chosen for it go too.
+function M.remove_offline(params)
+    params = params or {}
+    local want = type(params.mac) == "string" and params.mac:upper()
+    if not want then return ERR_PARAMS, "mac required" end
+    local c = uci.cursor()
+    local all, state = collect(c)
+    local gone = {}
+    for mac, e in pairs(all) do
+        if not e.online and (want == ALL or want == mac) then
+            state[mac].hidden = true
+            gone[mac] = true
+        end
+    end
+    save_state(state)
+    local sections = {}
+    c:foreach("gl-client", "client", function(s)
+        local mac = norm_mac(s.mac)
+        if mac and gone[mac] then sections[#sections + 1] = s[".name"] end
+    end)
+    if #sections > 0 then
+        for _, sid in ipairs(sections) do c:delete("gl-client", sid) end
+        c:commit("gl-client")
+    end
+    return {}
+end
+
+-- there are no traffic counters to clear
+function M.clean_traffic()
+    return {}
+end
+
+return M

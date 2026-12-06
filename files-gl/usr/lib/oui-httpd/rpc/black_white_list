@@ -1,0 +1,10 @@
+-- Raspberry Pi stand-in for GL's access-control backend (kmod-gl-sdk4-black_white_list, which can't load). The Clients
+-- page reads it when it opens; an error there would pop up "Unknown error". Read call only: the block switch stays
+-- hidden (files-gl/www/beryl/features.json).
+local M = {}
+
+function M.get_config()
+    return { mode = "black", black_mac = {}, white_mac = {} }
+end
+
+return M

@@ -1,0 +1,220 @@
+/* Beryl: fixed changes to GL.iNet's UI on the Raspberry Pi. This file is in <head>,
+ * so what it hides never flashes. What depends on features.json is hidden by beryl.js.
+ * GL's theme CSS is appended to <head> after this file, so every rule uses !important. */
+
+/* Header: cloud icon (and the divider after it), support/help button (replaced by the
+   GitHub link), firmware version label with its "Upgrade" tooltip. */
+.hd-wrapper .hd-right > .clouds,
+.hd-wrapper .hd-right > .clouds + .divide-right,
+.hd-wrapper .hd-right .switch > .feedback,
+.hd-wrapper .hd-left .desc .versions {
+  display: none !important;
+}
+
+/* No GL.iNet logo (header and login page), no copyright line under the pages, no "Beta" badge on the Tailscale title. */
+.logo-img,
+.hd-wrapper .hd-left > .divide-left,
+.main-container > .footer,
+.title.capitalize > .badge {
+  display: none !important;
+}
+
+/* "visibility", not "display": the login page lays itself out around the logo's box. */
+.gl-logo {
+  visibility: hidden !important;
+}
+.hd-wrapper .hd-left .desc {
+  padding-left: 20px !important;
+}
+
+/* First-visit screen: its note about GL's cloud and data collection doesn't apply here. */
+.welcome-wrapper :has(> .tips-span) {
+  display: none !important;
+}
+
+/* Note on the System > Overview page (added by beryl.js). */
+.beryl-disclaimer {
+  margin: 20px 0 !important;
+  padding: 14px 20px !important;
+  font-size: 12px !important;
+  line-height: 1.6 !important;
+  opacity: .7 !important;
+}
+
+/* Internet page diagram: no wired WAN (the Pi's one port is the LAN) and no access point. "visibility", not
+   "display": GL draws the connector lines from the positions of these list items. */
+.router-visual-wrapper .status-left > li:first-child,
+.router-visual-wrapper .status-right > li:first-child {
+  visibility: hidden !important;
+}
+
+/* Internet page: no Network Guide. The book icon is the only way to open it by hand (its own first-visit opening is
+   switched off by etc/uci-defaults/65-beryl-no-network-guide); the tooltip is the hint GL attaches to the icon. */
+.guide-icon.icon-lead,
+.internet-guide-tooltip {
+  display: none !important;
+}
+
+/* Login page: "Forgot Password" only describes holding a Reset button until the LEDs blink; the Pi has neither. Only
+   the login view has this element. */
+.forgot-container {
+  display: none !important;
+}
+
+/* Log page: "Contact Support" would send the logs to GL. "Export Log" stays. */
+.logview-wrapper .log-feedback > .primary-type {
+  display: none !important;
+}
+
+/* GitHub link in the header. Padding and hover come from GL's .btn-icon; the colour
+   is the theme's icon colour, like the neighbouring header icons. */
+.hd-wrapper .hd-right > a.beryl-gh {
+  display: inline-flex !important;
+  align-items: center !important;
+  line-height: 1 !important;
+  color: var(--icon) !important;
+  text-decoration: none !important;
+  cursor: pointer !important;
+}
+.hd-wrapper .hd-right > a.beryl-gh > svg {
+  display: block !important;
+  width: 18px !important;
+  height: 18px !important;
+  fill: currentColor !important;
+}
+
+/* Short message (hidden page requested, GitHub link not set); fades in and out. */
+#beryl-toast {
+  position: fixed !important;
+  top: 70px !important;
+  left: 50% !important;
+  z-index: 100000 !important;
+  width: max-content !important;
+  max-width: 80vw !important;
+  padding: 8px 16px !important;
+  font-size: 13px !important;
+  color: #fff !important;
+  background: rgba(40, 40, 48, .94) !important;
+  border-radius: 6px !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .35) !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+  transform: translateX(-50%) !important;
+  transition: opacity .3s ease !important;
+}
+#beryl-toast.beryl-show {
+  opacity: 1 !important;
+}
+
+/* Dark is the only theme (the backend offers only "dark", see gl_policy.py): no theme picker in the header. */
+.hd-wrapper .hd-right .switch .theme-btn {
+  display: none !important;
+}
+
+/* Messages such as "Applied!": GL's dark theme draws green text on a dark green box. White reads on every kind. */
+.gl-message .gl-message__content,
+.gl-message .gl-iconfont {
+  color: #fff !important;
+}
+
+/* Clock note on the Tailscale page (added by beryl.js). Plain note while the clock is right, amber when it is not. */
+.beryl-clock-note {
+  margin: 0 0 16px !important;
+  padding: 12px 16px !important;
+  font-size: 13px !important;
+  line-height: 1.6 !important;
+  color: #e6e6f0 !important;
+  background: rgba(255, 255, 255, .07) !important;
+  border-left: 4px solid #7b7fb5 !important;
+  border-radius: 6px !important;
+}
+.beryl-clock-note.beryl-clock-bad {
+  color: #fff !important;
+  background: #5c4300 !important;
+  border-left-color: #f5a623 !important;
+}
+.beryl-clock-note button {
+  margin-left: 10px !important;
+  padding: 4px 12px !important;
+  font-size: 12px !important;
+  color: #fff !important;
+  background: #4a54d6 !important;
+  border: 0 !important;
+  border-radius: 14px !important;
+  cursor: pointer !important;
+}
+
+/* Header language box: GL's silver background made the white letters hard to read. The header's dark blue shows through. */
+.hd-wrapper .hd-right .current-lang {
+  background-color: transparent !important;
+  color: #fff !important;
+}
+
+/* Internet diagram: the VPN item is lit while Tailscale is connected (beryl.js sets beryl-ts-on on <html>). */
+html.beryl-ts-on .router-visual-wrapper .router-info .app-list li:has(> .icon-vpn1) {
+  color: var(--text-status-panel-active, #00c8b5) !important;
+}
+
+/* Internet page: the Waveshare HAT option (beryl.js), styled like GL's cards (dark header, darker blue body). */
+.beryl-hat-card {
+  margin-top: 20px !important;
+  border-radius: 5px !important;
+  box-shadow: rgb(10, 10, 20) 2px 6px 16px 6px !important;
+  overflow: hidden !important;
+}
+.beryl-hat-head {
+  padding: 14px 20px !important;
+  font-size: 18px !important;
+  color: #d2d2d6 !important;
+  background: rgb(10, 10, 20) !important;
+  border-bottom: 1px solid #3c3c3d !important;
+}
+.beryl-hat-body {
+  padding: 20px !important;
+  font-size: 14px !important;
+  color: #b9b9bd !important;
+  background: rgb(20, 20, 39) !important;
+}
+.beryl-hat-row {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 16px !important;
+  font-size: 15px !important;
+  color: #fff !important;
+  cursor: pointer !important;
+}
+.beryl-hat-body p { margin: 12px 0 0 !important; line-height: 1.5 !important; }
+/* GL's switch (gl-switch is-small): 36x22, grey off, teal on, white knob */
+.beryl-switch {
+  position: relative !important;
+  flex: none !important;
+  width: 36px !important;
+  height: 22px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 11px !important;
+  background: #87878a !important;
+  cursor: pointer !important;
+  transition: background-color .2s !important;
+}
+.beryl-switch::after {
+  content: "" !important;
+  position: absolute !important;
+  top: 2px !important;
+  left: 2px !important;
+  width: 18px !important;
+  height: 18px !important;
+  border-radius: 50% !important;
+  background: #fff !important;
+  transition: left .2s !important;
+}
+.beryl-switch[aria-checked="true"] { background: #00c8b5 !important; }
+.beryl-switch[aria-checked="true"]::after { left: 16px !important; }
+.beryl-switch:disabled { opacity: .6 !important; cursor: wait !important; }
+
+/* HAT option on: the HAT picture instead of the bare Pi (Internet diagram, login and first-visit pages). */
+html.beryl-hat .typeof-router {
+  background: url(/beryl/pi-hat.svg) center / contain no-repeat !important;
+}
+html.beryl-hat .typeof-router > * { visibility: hidden !important; }

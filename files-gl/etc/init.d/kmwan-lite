@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# Writes the interface online/offline file GL's UI and repeater read (see /usr/sbin/kmwan-lite).
+START=14
+STOP=90
+USE_PROCD=1
+
+start_service() {
+	# create the file at once: GL's repeater raises an error if it's missing
+	mkdir -p /tmp/gl-kmwan
+	[ -e /tmp/gl-kmwan/config ] || : >/tmp/gl-kmwan/config
+	procd_open_instance
+	procd_set_param command /bin/sh /usr/sbin/kmwan-lite
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}

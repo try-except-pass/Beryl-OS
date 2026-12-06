@@ -1,0 +1,9 @@
+#!/bin/sh
+# Tailscale stays off until it is switched on in GL's UI (the feed package alone would always run the daemon).
+[ -n "$(uci -q get tailscale.settings.enabled)" ] || uci set tailscale.settings.enabled='0'
+uci commit tailscale
+# Tailnet names resolve to 100.64/10 addresses, which dnsmasq's rebind protection would otherwise throw away
+uci -q del_list dhcp.@dnsmasq[0].rebind_domain='ts.net'
+uci add_list dhcp.@dnsmasq[0].rebind_domain='ts.net'
+uci commit dhcp
+exit 0

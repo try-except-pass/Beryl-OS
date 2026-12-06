@@ -1,0 +1,31 @@
+#!/bin/sh
+# GL's UI reads its hardware identity from /proc/gl-hw-info/<key>, made by an MT3000 kernel module. On the Pi,
+# gl_repack.py rewrites that path to /etc//gl-hw-info (same length) and the static keys ship in /etc/gl-hw-info/.
+# This adds the per-device keys once, on first boot: MAC, DDNS id and serial number, all taken from the Pi.
+# Values are written without a trailing newline, like the kernel module's "%s".
+D=/etc/gl-hw-info
+mkdir -p "$D"
+
+mac=""
+i=0
+while [ $i -lt 15 ]; do
+	mac=$(cat /sys/class/ieee80211/phy0/macaddress 2>/dev/null)
+	[ -n "$mac" ] && break
+	sleep 1
+	i=$((i + 1))
+done
+serial=$(sed -n 's/^Serial[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | tr 'A-F' 'a-f')
+[ -n "$serial" ] || serial=0000000000000000
+if [ -z "$mac" ]; then
+	# Locally administered MAC from the CPU serial
+	s=$(printf '%s' "$serial" | tail -c 10)
+	mac="02:$(echo "$s" | sed 's/\(..\)/\1:/g; s/:$//')"
+fi
+mac=$(echo "$mac" | tr 'A-F' 'a-f')
+hex=$(echo "$mac" | tr -d ':')
+
+[ -s "$D/device_mac" ] || printf '%s' "$mac" > "$D/device_mac"
+[ -s "$D/device_ddns" ] || printf 'pi%s' "$(printf '%s' "$hex" | tail -c 5)" > "$D/device_ddns"
+[ -s "$D/device_sn" ] || printf '%s' "$serial" > "$D/device_sn"
+[ -s "$D/device_sn_bak" ] || printf '%s' "$(printf '%s' "$serial" | tail -c 10)" > "$D/device_sn_bak"
+exit 0

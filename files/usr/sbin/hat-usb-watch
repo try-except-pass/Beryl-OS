@@ -1,0 +1,42 @@
+#!/bin/sh
+# Waveshare ETH/USB HUB HAT (B): the RTL8152 behind the HAT's USB hub (1a40:0101) sometimes isn't found at power-up.
+# Runs only when the owner says the HAT is used ("I'm using the Waveshare ETH/USB HUB HAT (B)" on the Internet page,
+# uci beryl.hat.enabled=1). Started from /etc/rc.local. Log: logread -e hat-usb-watch
+#   1. wait up to 10 s for eth0 (rc.local runs about 20 s after power-on; eth0 normally exists from about 10 s);
+#   2. still missing: the ACT LED blinks 3 times every 3 s until eth0 appears, the user's cue to power-cycle. Then the
+#      LED goes back to the kernel's heartbeat (double blink), the normal state of a running Pi.
+# Nothing in software brings the HAT back (tested 2026-12-06), so nothing is tried:
+#   - re-enumerating the hub (authorized 0 -> 1): never fixed it, and a series of them sometimes killed a working HAT;
+#   - rebinding the Pi's USB controller (dwc_otg unbind/bind): its probe fails (-14), USB stays dead until a power cycle;
+#   - restarting the Pi: the HAT stays powered (30 plain restarts in a row were all fine, so restarts don't cause it);
+#   - switching the hub port's power (port<N>/disable): the HAT's hub has no power switch, the chip stays powered.
+#   The Zero 2 W can't switch the HAT's 5 V either, so only a real power cycle cures it.
+# Test only: /etc/beryl-hat-test-missing makes eth0 count as missing (never shipped in the image).
+
+has_eth() { [ ! -e /etc/beryl-hat-test-missing ] && [ -e /sys/class/net/eth0 ]; }
+
+[ "$(uci -q get beryl.hat.enabled)" = 1 ] || exit 0
+
+n=0
+while [ "$n" -lt 10 ]; do
+	has_eth && exit 0
+	sleep 2
+	n=$((n + 2))
+done
+has_eth && exit 0
+
+logger -t hat-usb-watch "eth0 (the HAT's Ethernet) is missing: power-cycle the Pi (unplug it) and check the HAT's seating"
+LED=/sys/class/leds/ACT
+[ -d "$LED" ] || LED=$(ls -d /sys/class/leds/* 2>/dev/null | head -n 1)
+[ -n "$LED" ] || exit 0
+while ! has_eth; do
+	echo timer > "$LED/trigger"
+	echo 200 > "$LED/delay_on"
+	echo 200 > "$LED/delay_off"
+	sleep 1
+	echo none > "$LED/trigger"
+	echo 0 > "$LED/brightness"
+	sleep 2
+done
+echo heartbeat > "$LED/trigger"
+logger -t hat-usb-watch "eth0 is back: LED warning stopped"

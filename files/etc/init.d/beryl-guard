@@ -1,0 +1,105 @@
+#!/bin/sh /etc/rc.common
+# Kill-switch floor, independent of fw4 and of every GL script: an nftables table of its own. A drop or reject in any
+# table is final, so no uci forwarding or GL firewall include can open LAN -> uplink behind its back.
+# A new connection from the LAN may only leave through the LAN itself or a VPN tunnel.
+#
+# It also writes the upstream list for the LAN's DNS (dnsmasq "serversfile", see zzzz-beryl-pi): every server is bound
+# to a tunnel interface, so a lookup can't leave in the clear when the tunnel is down. (GL's WireGuard and OpenVPN
+# tunnels don't use this list: the firewall hands their lookups to a dnsmasq of their own.)
+#
+# The "portal" set is the hotel-login window: beryl-portal adds LAN addresses with a timeout. Reloading this service
+# or rebooting empties it.
+START=18
+USE_PROCD=1
+
+DNS_FILE=/tmp/beryl-dns.servers
+RESOLVERS="9.9.9.9 1.1.1.1"
+
+lan_device() {
+	local dev
+	dev=$(uci -q get network.lan.device)
+	echo "${dev:-eth0}"
+}
+
+# Interfaces the user put into the "vpn" firewall zone (their device has the interface's name for WireGuard)
+vpn_zone_devices() {
+	local n dev
+	for n in $(uci -q get firewall.vpn.network); do
+		dev=$(uci -q get "network.$n.device")
+		echo "${dev:-$n}"
+	done
+}
+
+write_rules() {
+	local lan=$1 extra=$2
+	nft -f - <<EOF
+table inet beryl_guard
+delete table inet beryl_guard
+table inet beryl_guard {
+	set portal {
+		type ipv4_addr
+		flags timeout
+	}
+	chain forward {
+		type filter hook forward priority -10; policy accept;
+		# every packet of a connection the LAN opened, not only the first: a connection must not outlive its tunnel or
+		# the hotel-login window by moving to the uplink
+		iifname "$lan" ct direction original jump from_lan
+	}
+	chain from_lan {
+		oifname "$lan" return
+		oifname "tailscale0" return
+		oifname "wg*" return
+		oifname "ovpn*" return
+		oifname "tun*" return
+		$extra
+		ip saddr @portal meta l4proto tcp return
+		ip saddr @portal udp dport 53 return
+		meta l4proto tcp counter reject with tcp reset
+		counter reject with icmpx type admin-prohibited
+	}
+}
+EOF
+}
+
+write_dns() {
+	local dev r
+	# Rewrite in place: dnsmasq's jail holds this very file, so it must keep its inode
+	{
+		for dev in tailscale0 $(vpn_zone_devices); do
+			for r in $RESOLVERS; do
+				echo "server=$r@$dev"
+			done
+		done
+	} >"$DNS_FILE"
+}
+
+start_service() {
+	local lan extra= dev
+	lan=$(lan_device)
+	for dev in $(vpn_zone_devices); do
+		extra="$extra
+		oifname \"$dev\" return"
+	done
+	if ! write_rules "$lan" "$extra" && ! write_rules "$lan" ""; then
+		# Fail closed: without the table, stop routing altogether. The Pi itself stays reachable.
+		sysctl -qw net.ipv4.ip_forward=0 net.ipv6.conf.all.forwarding=0
+		logger -t beryl-guard -p daemon.err "could not load the kill-switch table: forwarding switched off"
+	fi
+	write_dns
+	pidof dnsmasq >/dev/null && killall -HUP dnsmasq
+	return 0
+}
+
+reload_service() {
+	start_service
+}
+
+stop_service() {
+	# Stopping must not open the leak path; the table stays until reboot
+	:
+}
+
+service_triggers() {
+	procd_add_reload_trigger network firewall
+}

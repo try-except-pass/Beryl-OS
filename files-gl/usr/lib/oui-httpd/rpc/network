@@ -1,0 +1,34 @@
+-- Raspberry Pi stand-in for the one call the Port Forwarding and LAN IP pages make on GL's network backend: address
+-- suggestions. GL's package (gl-sdk4-network) isn't shipped: the rest of it is hardware NAT and MTK settings.
+-- Unlike GL's, this lists the LAN only, so the hotel's gateway is never offered as a port forwarding target.
+local uci = require "uci"
+
+local M = {}
+
+function M.get_arp_list()
+    local lan = uci.cursor():get("network", "lan", "device") or "eth0"
+    local entries, seen = {}, {}
+    local f = io.open("/proc/net/arp", "r")
+    if f then
+        for line in f:lines() do
+            local ip, flags, mac, dev = line:match("^(%d[%d%.]+)%s+%S+%s+(%S+)%s+(%S+)%s+%S+%s+(%S+)")
+            if ip and dev == lan and flags ~= "0x0" and mac ~= "00:00:00:00:00:00" then
+                mac = mac:upper()
+                if not seen[mac] then
+                    seen[mac] = true
+                    entries[#entries + 1] = { ip = ip, mac = mac, device = dev }
+                end
+            end
+        end
+        f:close()
+    end
+    return { entries = entries }
+end
+
+-- The ACL page asks on load. GL's own answers with nothing unless GL's IPv6 is switched on, and that page isn't
+-- offered on the Pi.
+function M.get_ipv6_neigh_list()
+    return { entries = {} }
+end
+
+return M

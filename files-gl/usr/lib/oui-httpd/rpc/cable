@@ -1,0 +1,9 @@
+-- Raspberry Pi stand-in for GL's cable (wired WAN) backend: the Pi has no WAN port, its only Ethernet port is the LAN.
+-- No "ports" key on purpose: the UI defaults it to an empty list.
+local M = {}
+
+function M.get_ports_config()
+    return {}
+end
+
+return M

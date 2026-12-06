@@ -1,0 +1,81 @@
+# Runs at the end of every boot (OpenWrt's S95done).
+# Diagnostics without a serial cable:
+#  1. Green ACT LED blinks fast = boot finished (heartbeat = kernel running, solid = never got there).
+#  2. If beryl-diag-request.txt is on the card's FAT boot partition (create it from Windows), write beryl-diag.txt there
+#     60 s after boot (readable from Windows). Off by default: the dump has hotel network names and VPN settings, and the
+#     card is easy to lose. Keys and passwords are blanked.
+
+for L in /sys/class/leds/*; do
+	[ -e "$L/trigger" ] || continue
+	echo timer > "$L/trigger"
+	echo 100 > "$L/delay_on"
+	echo 100 > "$L/delay_off"
+done
+
+# Rescue without network access: create one of these files on the card's FAT boot partition (from Windows).
+#   beryl-rescue.txt     restore the settings backup in /root/backup/last-good.tgz and reboot
+#   beryl-firstboot.txt  factory reset (wipes all settings) and reboot
+# The file is deleted before acting, so it works once. (beryl-diag-request.txt stays until you remove it.)
+(
+	R=/tmp/rescuepart
+	mkdir -p "$R"
+	mount -t vfat /dev/mmcblk0p1 "$R" 2>/dev/null || exit 0
+	action=
+	[ -f "$R/beryl-rescue.txt" ] && action=restore
+	[ -f "$R/beryl-firstboot.txt" ] && action=firstboot
+	[ -f "$R/beryl-diag-request.txt" ] && touch /tmp/beryl-diag-wanted
+	if [ -n "$action" ]; then
+		rm -f "$R/beryl-rescue.txt" "$R/beryl-firstboot.txt"
+		sync
+	fi
+	umount "$R"
+	case "$action" in
+	restore)
+		[ -s /root/backup/last-good.tgz ] || { logger -t rescue "no /root/backup/last-good.tgz"; exit 0; }
+		logger -t rescue "restoring settings from the card request"
+		sysupgrade -r /root/backup/last-good.tgz && sync && reboot
+		;;
+	firstboot)
+		logger -t rescue "factory reset from the card request"
+		firstboot -y && sync && reboot
+		;;
+	esac
+) >/dev/null 2>&1
+
+# Waveshare HAT option (Internet page, uci beryl.hat.enabled). /tmp/beryl-state.json is served as /beryl-state.json
+# (a link in the image), so the login page can show the HAT picture before anyone logs in. It is rewritten by the
+# option's backend (rpc/beryl) when the option changes.
+hat=false
+[ "$(uci -q get beryl.hat.enabled)" = 1 ] && hat=true
+echo "{\"hat\":$hat}" > /tmp/beryl-state.json
+# Bring the HAT's Ethernet back if it didn't enumerate at power-up (run with sh: files/ may lose the exec bit)
+[ "$hat" = true ] && sh /usr/sbin/hat-usb-watch >/dev/null 2>&1 &
+
+(
+	sleep 60
+	[ -e /tmp/beryl-diag-wanted ] || exit 0
+	M=/tmp/bootpart
+	mkdir -p "$M"
+	mount -t vfat /dev/mmcblk0p1 "$M" 2>/dev/null || mount /dev/mmcblk0p1 "$M" || exit 0
+	{
+		echo "=== date"; date
+		echo "=== uptime"; uptime
+		echo "=== board"; cat /tmp/sysinfo/board_name /tmp/sysinfo/model 2>/dev/null
+		echo "=== mounts"; mount
+		echo "=== leds"; ls /sys/class/leds
+		echo "=== interfaces"; ls /sys/class/net
+		echo "=== ip addr"; ip addr
+		echo "=== uci network"; uci show network
+		echo "=== uci dhcp"; uci show dhcp
+		echo "=== uci-defaults left over (should be empty)"; ls /etc/uci-defaults
+		echo "=== lsusb"; lsusb 2>&1
+		echo "=== processes"; ps w
+		echo "=== logread"; logread
+		echo "=== dmesg"; dmesg
+	} 2>&1 | sed -E -e "s/(([A-Za-z_]*([Kk]ey|[Pp]ass|[Pp]sk|[Ss]ecret|[Tt]oken)[A-Za-z_]*)=)'[^']*'/\1'REDACTED'/g" \
+		-e "s/(-*[A-Za-z_-]*([Kk]ey|[Pp]ass|[Pp]sk|[Ss]ecret|[Tt]oken)[A-Za-z_-]*[= ])[^ ]+/\1REDACTED/g" > "$M/beryl-diag.txt"
+	sync
+	umount "$M"
+) >/dev/null 2>&1 &
+
+exit 0

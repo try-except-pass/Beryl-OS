@@ -1,0 +1,51 @@
+-- Raspberry Pi stand-in for the one read the Advanced Settings page makes on GL's local-access backend (it needs the
+-- port LuCI listens on). Read only: set_config isn't offered, because GL's can switch SSH off and rewrites the web
+-- server's listeners. Delete this file if gl-sdk4-local-access is ever shipped (the Security page).
+local uci = require "uci"
+
+local M = {}
+
+local function listen_port(c, option, default)
+    local list = c:get("uhttpd", "main", option)
+    if type(list) == "string" then list = { list } end
+    local first = type(list) == "table" and list[1]
+    return tonumber(first and first:match(":(%d+)$")) or default
+end
+
+local function nginx_ports()
+    local http, https
+    local f = io.open("/etc/nginx/conf.d/gl.conf", "r")
+    if f then
+        for line in f:lines() do
+            local port, rest = line:match("^%s*listen%s+(%d+)([^;]*);")
+            if port then
+                if rest:find("ssl", 1, true) then
+                    https = https or tonumber(port)
+                else
+                    http = http or tonumber(port)
+                end
+            end
+        end
+        f:close()
+    end
+    return http or 80, https or 443
+end
+
+function M.get_config()
+    -- the doubled brackets matter: for a missing option get returns nil and an error text
+    local c = uci.cursor()
+    local http, https = nginx_ports()
+    return {
+        redirect_https = c:get("oui-httpd", "main", "redirect_https") == "1",
+        http_port = http,
+        https_port = https,
+        ssh_enabled = c:get("dropbear", "@dropbear[0]", "enable") ~= "0",
+        ssh_port = tonumber((c:get("dropbear", "@dropbear[0]", "Port"))) or 22,
+        session_timeout = tonumber((c:get("oui-httpd", "main", "session_timeout"))) or 300,
+        luci_http_port = listen_port(c, "listen_http", 8080),
+        luci_https_port = listen_port(c, "listen_https", 8443),
+        luci_redirect_https = c:get("uhttpd", "main", "redirect_https") == "1",
+    }
+end
+
+return M
