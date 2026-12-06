@@ -54,7 +54,7 @@ When it's done, the image is `beryl_OS.img.gz` in the `Beryl-OS-main` folder in 
 
 ## Set it up
 
-1. Flash `beryl_OS.img.gz` to the microSD card with [balenaEtcher](https://etcher.balena.io) or
+1. Flash `beryl_OS.img.gz` to the microSD card with [balenaEtcher](https://etcher.balena.io), [Rufus](https://rufus.ie/en/), or
    [Raspberry Pi Imager](https://www.raspberrypi.com/software/). No need to unzip it.
 2. Put the card in the Pi, connect your computer to the Pi's Ethernet port (HAT or adapter), and plug in the power.
 3. After about a minute, open http://192.168.8.1 and choose an admin password (4 characters or more).
